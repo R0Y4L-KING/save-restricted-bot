@@ -18,7 +18,7 @@ from pyrogram.errors import (
     PasswordHashInvalid
 )
 from pyrogram import enums
-from config import API_ID, API_HASH
+from config import API_ID, API_HASH, ADMINS
 from database.db import db
 from logger import LOGGER
 
@@ -611,3 +611,37 @@ async def finalize_login(status_msg: Message, temp_client, user_id):
             pass
         if user_id in LOGIN_STATE:
             del LOGIN_STATE[user_id]
+
+
+@Client.on_message(filters.private & filters.command("logintest") & filters.user(ADMINS))
+async def login_test(bot: Client, message: Message):
+    """/logintest <phone>  -> shows exactly what Telegram answers to send_code."""
+    if len(message.command) < 2:
+        return await message.reply("Usage: <code>/logintest +91xxxxxxxxxx</code>",
+                                   parse_mode=enums.ParseMode.HTML)
+    phone = "".join(message.command[1].split())
+    st = await message.reply("🔄 send_code test…")
+    c = Client(name=f"lt_{message.from_user.id}", api_id=API_ID, api_hash=API_HASH,
+               in_memory=True, **LOGIN_DEVICE)
+    try:
+        await c.connect()
+        code = await c.send_code(phone)
+        t = str(getattr(code, "type", "")).split(".")[-1]
+        nt = str(getattr(code, "next_type", "")).split(".")[-1]
+        to = getattr(code, "timeout", None)
+        await st.edit(
+            "<b>send_code OK</b>\n\n"
+            f"type: <code>{t}</code>\n"
+            f"next_type: <code>{nt}</code>\n"
+            f"timeout: <code>{to}</code>\n"
+            f"device: <code>{LOGIN_DEVICE['device_model']} / {LOGIN_DEVICE['system_version']} / "
+            f"{LOGIN_DEVICE['app_version']} / {LOGIN_DEVICE['lang_code']}</code>",
+            parse_mode=enums.ParseMode.HTML,
+        )
+        try:
+            await c.disconnect()
+        except Exception:
+            pass
+    except Exception as e:
+        await st.edit(f"<b>send_code FAILED</b>\n\n<code>{type(e).__name__}: {e}</code>",
+                      parse_mode=enums.ParseMode.HTML)
