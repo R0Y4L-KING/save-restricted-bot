@@ -3,7 +3,10 @@
 
 import asyncio
 from pyrogram import Client, filters
-from pyrogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
+from pyrogram.types import (
+    Message, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+)
 from pyrogram.errors import (
     ApiIdInvalid,
     PhoneNumberInvalid,
@@ -125,6 +128,30 @@ async def cancel_login(client: Client, message: Message):
             reply_markup=remove_keyboard
         )
 
+@Client.on_callback_query(filters.regex(r"^login_resend$"))
+async def login_resend(bot: Client, cq):
+    user_id = cq.from_user.id
+    state = LOGIN_STATE.get(user_id)
+    if not state or state.get("step") != "WAITING_CODE":
+        return await cq.answer("Login session expired — send /login again.", show_alert=True)
+    d = state["data"]
+    try:
+        new_code = await d["client"].resend_code(d["phone"], d["hash"])
+        d["hash"] = new_code.phone_code_hash
+        ctype = str(getattr(new_code, "type", "")).split(".")[-1].upper()
+        logger.info(f"resend_code for {user_id}: type={ctype}")
+        await cq.answer("Code resent ✅")
+        await cq.message.reply_text(
+            f"<b>📩 Naya code bhej diya gaya ({ctype or 'APP'})</b>\n\n"
+            "Telegram app (official <b>Telegram</b> chat) ya SMS check karo — "
+            "aur code <b>spaces</b> ke saath bhejo: <code>1 2 3 4 5</code>",
+            parse_mode=enums.ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.error(f"resend_code failed for {user_id}: {e}")
+        await cq.answer(f"Resend failed: {e}", show_alert=True)
+
+
 async def check_login_state(_, __, message):
     return message.from_user.id in LOGIN_STATE
 login_state_filter = filters.create(check_login_state)
@@ -173,23 +200,41 @@ async def login_handler(bot: Client, message: Message):
        
         try:
             code = await temp_client.send_code(phone_number)
-           
+
+            ctype = str(getattr(code, "type", "")).split(".")[-1].upper()
+            cnext = str(getattr(code, "next_type", "")).split(".")[-1].upper()
+            logger.info(f"send_code OK for {user_id}: type={ctype} next={cnext} timeout={getattr(code, 'timeout', None)}")
+
+            if "SMS" in ctype:
+                where = "📱 Code <b>SMS</b> me bheja gaya hai — messages check karo."
+            elif "CALL" in ctype:
+                where = "📞 Code <b>call</b> pe aayega."
+            elif "EMAIL" in ctype:
+                where = "📧 Code <b>email</b> pe bheja gaya hai."
+            else:
+                where = ("📲 Code aapke <b>Telegram app</b> me hai — official "
+                         "<b>Telegram</b> chat (blue tick) me dekho, ya notification "
+                         "panel me.")
+
             state["data"]["client"] = temp_client
             state["data"]["phone"] = phone_number
             state["data"]["hash"] = code.phone_code_hash
             state["step"] = "WAITING_CODE"
             progress = PROGRESS_STEPS["WAITING_CODE"]
-           
+
             await status_msg.edit(
-                f"<b>📩 OTP Sent to your app! 📲</b>\n\n"
+                f"<b>📩 OTP Sent! 📲</b>\n\n"
+                f"{where}\n\n"
                 f"<i>Progress: {progress}</i>\n\n"
-                "Please open your Telegram app and copy the verification code.\n\n"
                 "<b>⚠️ Send it WITH spaces between the digits:</b>\n"
                 "<code>1 2 3 4 5</code>\n\n"
                 "<blockquote>Telegram blocks a login if the code is sent as one number "
                 "(it treats it as a shared code). Spacing avoids that.\n\n"
                 "💡 Enter it within 2-3 minutes, and don't run /login again.</blockquote>",
-                parse_mode=enums.ParseMode.HTML
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("📩 Resend code via SMS", callback_data="login_resend")
+                ]])
             )
            
         except PhoneNumberInvalid:
