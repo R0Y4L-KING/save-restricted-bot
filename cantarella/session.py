@@ -24,6 +24,16 @@ from logger import LOGGER
 
 logger = LOGGER(__name__)
 
+# Telegram does NOT deliver login codes to clients that report a generic
+# desktop profile ("Pyrogram / Linux"). A real mobile profile (with an
+# en-US locale) makes the code arrive again.
+LOGIN_DEVICE = dict(
+    device_model="Pixel 5",
+    system_version="11",
+    app_version="8.4.1",
+    lang_code="en-US",
+)
+
 LOGIN_STATE = {}
 cancel_keyboard = ReplyKeyboardMarkup(
     [[KeyboardButton("❌ Cancel")]],
@@ -205,7 +215,8 @@ async def qr_login_start(bot: Client, message: Message):
         old.cancel()
 
     temp_client = Client(
-        name=f"qr_{user_id}", api_id=API_ID, api_hash=API_HASH, in_memory=True
+        name=f"qr_{user_id}", api_id=API_ID, api_hash=API_HASH, in_memory=True,
+        **LOGIN_DEVICE,
     )
     status = await message.reply("<b>📷 QR ban raha hai…</b>", parse_mode=enums.ParseMode.HTML)
 
@@ -310,7 +321,8 @@ async def login_handler(bot: Client, message: Message):
             name=f"session_{user_id}",
             api_id=API_ID,
             api_hash=API_HASH,
-            in_memory=True
+            in_memory=True,
+            **LOGIN_DEVICE,
         )
        
         status_msg = await message.reply(
