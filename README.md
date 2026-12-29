@@ -222,3 +222,7 @@ docker run -d --env-file .env save-restricted-bot
 <p align="center">
 ⭐ If this project helped you, consider starring the repository!
 </p>
+
+
+## Deploy on Altare
+See [DEPLOY_ALTARE.md](DEPLOY_ALTARE.md).
