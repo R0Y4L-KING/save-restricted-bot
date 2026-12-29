@@ -2,10 +2,12 @@
 # Telegram: @cantarellabots | @THEUPDATEDGUYS
 
 import asyncio
+import base64
+import io
 from pyrogram import Client, filters
 from pyrogram.types import (
     Message, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
-    InlineKeyboardMarkup, InlineKeyboardButton,
+    InlineKeyboardMarkup, InlineKeyboardButton, InputMediaPhoto,
 )
 from pyrogram.errors import (
     ApiIdInvalid,
@@ -74,7 +76,8 @@ async def login_start(client: Client, message: Message):
         "📞 Please send your <b>Telegram Phone Number</b> with country code.\n\n"
         "<blockquote>Example: +919876543210</blockquote>\n\n"
         "<i>💡 Your number is used only for verification and is kept secure. 🔒</i>\n\n"
-        "❌ Tap the <b>Cancel</b> button or send /cancel to stop.",
+        "❌ Tap the <b>Cancel</b> button or send /cancel to stop.\n\n"
+        "💡 <b>Code na aaye to</b> <code>/qrlogin</code> bhejo — QR se login ho jaayega.",
         parse_mode=enums.ParseMode.HTML,
         reply_markup=cancel_keyboard
     )
@@ -150,6 +153,128 @@ async def login_resend(bot: Client, cq):
     except Exception as e:
         logger.error(f"resend_code failed for {user_id}: {e}")
         await cq.answer(f"Resend failed: {e}", show_alert=True)
+
+
+
+# ======================================================
+# QR login  (Telegram no longer delivers login codes to
+# third-party clients reliably -> QR is the working path)
+# ======================================================
+QR_TASKS = {}
+
+QR_TEXT = (
+    "<b>📷 QR Login</b>\n\n"
+    "Telegram ab third-party apps ko login code nahi bhejta (code aata hi nahi). "
+    "QR se login karo — code ki zaroorat nahi.\n\n"
+    "<b>Kaise kare:</b>\n"
+    "<blockquote>1️⃣ Apne phone me Telegram kholo\n"
+    "2️⃣ Settings → Devices → <b>Link Desktop Device</b>\n"
+    "3️⃣ Ye QR scan karo ✅</blockquote>\n\n"
+    "<i>QR har ~30 second me khud badal jaata hai.</i>"
+)
+
+
+def _qr_png(token_bytes: bytes):
+    import qrcode
+    from qrcode.image.pil import PilImage
+
+    url = "tg://login?token=" + base64.urlsafe_b64encode(token_bytes).decode().rstrip("=")
+    img = qrcode.make(url, image_factory=PilImage, box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    buf.name = "login_qr.png"
+    return buf
+
+
+@Client.on_message(filters.private & filters.command("qrlogin"))
+async def qr_login_start(bot: Client, message: Message):
+    user_id = message.from_user.id
+
+    if await db.get_session(user_id):
+        return await message.reply(
+            "<b>✅ You're already logged in!</b>\n\nTo switch accounts use /logout first.",
+            parse_mode=enums.ParseMode.HTML,
+        )
+
+    from pyrogram.raw.functions.auth import ExportLoginToken, ImportLoginToken
+    from pyrogram.raw.types.auth import LoginTokenSuccess
+
+    old = QR_TASKS.pop(user_id, None)
+    if old:
+        old.cancel()
+
+    temp_client = Client(
+        name=f"qr_{user_id}", api_id=API_ID, api_hash=API_HASH, in_memory=True
+    )
+    status = await message.reply("<b>📷 QR ban raha hai…</b>", parse_mode=enums.ParseMode.HTML)
+
+    try:
+        await temp_client.connect()
+        res = await temp_client.invoke(
+            ExportLoginToken(api_id=API_ID, api_hash=API_HASH, except_ids=[])
+        )
+    except Exception as e:
+        try:
+            await status.delete()
+        except Exception:
+            pass
+        await message.reply(f"<b>❌ QR start failed:</b> <code>{e}</code>",
+                            parse_mode=enums.ParseMode.HTML)
+        try:
+            await temp_client.disconnect()
+        except Exception:
+            pass
+        return
+
+    if isinstance(res, LoginTokenSuccess):
+        await finalize_login(status, temp_client, user_id)
+        return
+
+    token = res.token
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    qr_msg = await message.reply_photo(_qr_png(token), caption=QR_TEXT,
+                                       parse_mode=enums.ParseMode.HTML)
+
+    async def poll():
+        nonlocal token
+        while True:
+            await asyncio.sleep(2.5)
+            try:
+                r = await temp_client.invoke(ImportLoginToken(token=token))
+            except SessionPasswordNeeded:
+                LOGIN_STATE[user_id] = {"step": "WAITING_PASSWORD",
+                                        "data": {"client": temp_client}}
+                await qr_msg.reply_text(
+                    "<b>🔐 Two-Step Verification password bhejo</b>\n\n"
+                    "<i>QR scan ho gaya — ab apna Telegram 2FA password bhejo.</i>",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+                return
+            except Exception as e:
+                name = type(e).__name__
+                if "Expired" in name or "Invalid" in name:
+                    try:
+                        new = await temp_client.invoke(
+                            ExportLoginToken(api_id=API_ID, api_hash=API_HASH, except_ids=[])
+                        )
+                        token = new.token
+                        await qr_msg.edit_media(InputMediaPhoto(_qr_png(token)))
+                        continue
+                    except Exception as e2:
+                        logger.error(f"QR refresh failed for {user_id}: {e2}")
+                        continue
+                logger.error(f"QR poll error for {user_id}: {e}")
+                continue
+
+            if isinstance(r, LoginTokenSuccess):
+                await finalize_login(qr_msg, temp_client, user_id)
+                return
+
+    QR_TASKS[user_id] = asyncio.create_task(poll())
 
 
 async def check_login_state(_, __, message):
