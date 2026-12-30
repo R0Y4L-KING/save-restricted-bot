@@ -287,6 +287,14 @@ async def qr_login_start(bot: Client, message: Message):
                         logger.error(f"QR refresh failed for {user_id}: {e2}")
                         continue
                 logger.error(f"QR poll error for {user_id}: {e}")
+                # surface the error on the QR message so it can be diagnosed
+                try:
+                    await qr_msg.edit_caption(
+                        caption=QR_TEXT + f"\n\n⚠️ <code>{type(e).__name__}: {e}</code>",
+                        parse_mode=enums.ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
                 continue
 
             if isinstance(r, LoginTokenSuccess):
