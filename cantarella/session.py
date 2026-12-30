@@ -180,7 +180,9 @@ QR_TEXT = (
     "<blockquote>1️⃣ Apne phone me Telegram kholo\n"
     "2️⃣ Settings → Devices → <b>Link Desktop Device</b>\n"
     "3️⃣ Ye QR scan karo ✅</blockquote>\n\n"
-    "<i>QR har ~30 second me khud badal jaata hai.</i>"
+    "<i>QR har ~30 second me khud badal jaata hai.</i>\n\n"
+    "📱 <b>Doosra phone nahi hai?</b> Neeche <b>Tap to Login</b> button dabao — "
+    "usi phone pe Telegram login confirm kar dega."
 )
 
 
@@ -247,8 +249,13 @@ async def qr_login_start(bot: Client, message: Message):
         await status.delete()
     except Exception:
         pass
+    def _qr_kb(tok):
+        link = "tg://login?token=" + base64.urlsafe_b64encode(tok).decode().rstrip("=")
+        return InlineKeyboardMarkup([[InlineKeyboardButton("👉 Tap to Login (same phone)", url=link)]])
+
     qr_msg = await message.reply_photo(_qr_png(token), caption=QR_TEXT,
-                                       parse_mode=enums.ParseMode.HTML)
+                                       parse_mode=enums.ParseMode.HTML,
+                                       reply_markup=_qr_kb(token))
 
     async def poll():
         nonlocal token
@@ -273,7 +280,8 @@ async def qr_login_start(bot: Client, message: Message):
                             ExportLoginToken(api_id=API_ID, api_hash=API_HASH, except_ids=[])
                         )
                         token = new.token
-                        await qr_msg.edit_media(InputMediaPhoto(_qr_png(token)))
+                        await qr_msg.edit_media(InputMediaPhoto(_qr_png(token)),
+                                               reply_markup=_qr_kb(token))
                         continue
                     except Exception as e2:
                         logger.error(f"QR refresh failed for {user_id}: {e2}")
