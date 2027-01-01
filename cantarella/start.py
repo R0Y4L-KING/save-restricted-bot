@@ -769,6 +769,19 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             return
         except:
             return
+    # Disk check: a file needs room for the download plus the split parts
+    try:
+        need = int((file_size or 0) * 2.3) + 300 * 1024 * 1024
+        free = shutil.disk_usage(".").free
+        if free < need:
+            return await message.reply(
+                "<b>⚠️ Server disk is full</b>\n\n"
+                f"<blockquote>Need ~{humanbytes(need)}, only {humanbytes(free)} free. "
+                "Try again later.</blockquote>",
+                parse_mode=enums.ParseMode.HTML)
+    except Exception:
+        pass
+
     await db.add_traffic(message.from_user.id)
     smsg = await client.send_message(message.chat.id, '<b>⬇️ Starting Download...</b>', reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML)
    

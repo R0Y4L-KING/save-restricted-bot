@@ -72,6 +72,15 @@ class Bot(Client):
     async def start(self):
         print(LOGO)
 
+        # 0. Clean leftover download folders from a previous crash - they fill
+        #    the disk (a 2.8 GB file needs ~6 GB with the split parts).
+        try:
+            import shutil as _sh
+            _sh.rmtree("downloads", ignore_errors=True)
+            logger.info("Cleaned leftover downloads folder.")
+        except Exception as e:
+            logger.warning(f"downloads cleanup failed: {e}")
+
         # 1. Start keep-alive BEFORE attempting Telegram login
         if keep_alive and not self._keep_alive_started:
             try:
