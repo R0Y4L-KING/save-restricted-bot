@@ -67,13 +67,13 @@ def _cleanup():
             _SESSIONS.pop(k, None)
 
 
-@app.get("/")
-@app.get("/health")
+@app.route("/", methods=["GET"])
+@app.route("/health", methods=["GET"])
 def health():
     return "ok"
 
 
-@app.post("/start")
+@app.route("/start", methods=["POST"])
 def api_start():
     bad = _auth()
     if bad:
@@ -113,7 +113,7 @@ def api_start():
         return jsonify(ok=False, error=f"{type(e).__name__}: {e}")
 
 
-@app.post("/code")
+@app.route("/code", methods=["POST"])
 def api_code():
     bad = _auth()
     if bad:
@@ -147,7 +147,7 @@ def api_code():
     return jsonify(_run(go()))
 
 
-@app.post("/password")
+@app.route("/password", methods=["POST"])
 def api_password():
     bad = _auth()
     if bad:
