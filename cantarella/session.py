@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import io
+import os
 from pyrogram import Client, filters
 from pyrogram.types import (
     Message, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
@@ -33,6 +34,143 @@ LOGIN_DEVICE = dict(
     app_version="8.4.1",
     lang_code="en-US",
 )
+
+# Optional: run the Telegram auth on a different host (Render) and call it
+# over HTTP. Set LOGIN_API_URL + LOGIN_API_KEY in the bot's env.
+LOGIN_API_URL = os.environ.get("LOGIN_API_URL", "").rstrip("/")
+LOGIN_API_KEY = os.environ.get("LOGIN_API_KEY", "")
+
+
+async def _login_api(path, payload):
+    import aiohttp
+    url = LOGIN_API_URL + path
+    headers = {"X-Api-Key": LOGIN_API_KEY} if LOGIN_API_KEY else {}
+    timeout = aiohttp.ClientTimeout(total=90)
+    async with aiohttp.ClientSession(timeout=timeout) as sess:
+        async with sess.post(url, json=payload, headers=headers) as r:
+            try:
+                return await r.json()
+            except Exception:
+                txt = await r.text()
+                return {"ok": False, "error": f"HTTP {r.status}: {txt[:200]}"}
+
+
+async def finalize_session(status_msg: Message, session_string: str, user_id: int):
+    try:
+        await db.set_session(user_id, session=session_string)
+        LOGIN_STATE.pop(user_id, None)
+        await status_msg.reply(
+            "<b>🎉 Login Successful! 🌟</b>\n\n"
+            "<i>Your session has been saved securely. 🔒</i>\n\n"
+            "You can now use all features! 🚀",
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=remove_keyboard,
+        )
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        await status_msg.reply(f"<b>❌ Failed to save session: {e} 😔</b>",
+                               parse_mode=enums.ParseMode.HTML)
+
+
+async def _login_via_api(message: Message, user_id, state, step, text):
+    data = state["data"]
+    progress = PROGRESS_STEPS.get(step, "")
+
+    if LOGIN_API_URL and step in ("WAITING_PHONE", "WAITING_CODE", "WAITING_PASSWORD"):
+        await _login_via_api(message, user_id, state, step, text)
+        return
+
+    if step == "WAITING_PHONE":
+        phone_number = "".join(text.split())
+        status_msg = await message.reply(
+            f"<b>🔄 Connecting to Telegram... 🌐</b>\n\n<i>Progress: {progress}</i>",
+            parse_mode=enums.ParseMode.HTML)
+        try:
+            res = await _login_api("/start", {"phone": phone_number})
+        except Exception as e:
+            return await status_msg.edit(f"<b>❌ Login service error:</b> <code>{e}</code>",
+                                         parse_mode=enums.ParseMode.HTML)
+        if not res.get("ok"):
+            return await status_msg.edit(f"<b>❌ {res.get('error')}</b>",
+                                         parse_mode=enums.ParseMode.HTML)
+        data["sid"] = res["id"]
+        data["phone"] = phone_number
+        state["step"] = "WAITING_CODE"
+        ctype = (res.get("type") or "").upper()
+        if "SMS" in ctype:
+            where = "📱 Code <b>SMS</b> me bheja gaya hai."
+        elif "CALL" in ctype:
+            where = "📞 Code <b>call</b> pe aayega."
+        elif "EMAIL" in ctype:
+            where = "📧 Code <b>email</b> pe bheja gaya hai."
+        else:
+            where = ("📲 Code aapke <b>Telegram app</b> me hai — official "
+                     "<b>Telegram</b> chat (blue tick) me dekho.")
+        await status_msg.edit(
+            f"<b>📩 OTP Sent! 📲</b>\n\n{where}\n\n"
+            f"<i>Progress: {PROGRESS_STEPS['WAITING_CODE']}</i>\n\n"
+            "<b>⚠️ Send it WITH spaces between the digits:</b>\n<code>1 2 3 4 5</code>",
+            parse_mode=enums.ParseMode.HTML)
+        return
+
+    if step == "WAITING_CODE":
+        raw = text.strip()
+        phone_code = "".join(raw.split())
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        if len(raw.split()) < 2:
+            example = " ".join(phone_code) if phone_code.isdigit() else "1 2 3 4 5"
+            return await message.reply(
+                "<b>⚠️ Please send the code WITH spaces between the digits.</b>\n\n"
+                f"<b>Send it like this:</b> <code>{example}</code>",
+                parse_mode=enums.ParseMode.HTML)
+        status_msg = await message.reply("<b>🔍 Verifying code... 🔍</b>",
+                                         parse_mode=enums.ParseMode.HTML)
+        try:
+            res = await _login_api("/code", {"id": data.get("sid"), "code": phone_code})
+        except Exception as e:
+            return await status_msg.edit(f"<b>❌ Login service error:</b> <code>{e}</code>",
+                                         parse_mode=enums.ParseMode.HTML)
+        if res.get("session"):
+            return await finalize_session(status_msg, res["session"], user_id)
+        if res.get("need_password"):
+            state["step"] = "WAITING_PASSWORD"
+            return await status_msg.edit(
+                "<b>🔐 Two-Step Verification Detected 🔒</b>\n\n"
+                f"<i>Progress: {PROGRESS_STEPS['WAITING_PASSWORD']}</i>\n\n"
+                "Please enter your <b>Two-Step Verification password</b>.",
+                parse_mode=enums.ParseMode.HTML)
+        err = res.get("error", "unknown")
+        if err == "code_expired":
+            state["step"] = "WAITING_PHONE"
+            return await status_msg.edit(
+                "<b>⏰ Code expired.</b>\n\nSend /login again.", parse_mode=enums.ParseMode.HTML)
+        return await status_msg.edit(f"<b>❌ {err}</b>\n\nPlease check and try again.",
+                                     parse_mode=enums.ParseMode.HTML)
+
+    if step == "WAITING_PASSWORD":
+        password = text
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        status_msg = await message.reply("<b>🔑 Checking password... 🔑</b>",
+                                         parse_mode=enums.ParseMode.HTML)
+        try:
+            res = await _login_api("/password", {"id": data.get("sid"), "password": password})
+        except Exception as e:
+            return await status_msg.edit(f"<b>❌ Login service error:</b> <code>{e}</code>",
+                                         parse_mode=enums.ParseMode.HTML)
+        if res.get("session"):
+            return await finalize_session(status_msg, res["session"], user_id)
+        return await status_msg.edit(f"<b>❌ {res.get('error', 'failed')}</b>",
+                                     parse_mode=enums.ParseMode.HTML)
+
 
 LOGIN_STATE = {}
 cancel_keyboard = ReplyKeyboardMarkup(
