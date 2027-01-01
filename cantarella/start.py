@@ -691,19 +691,44 @@ def split_binary(file_path, out_dir):
     return parts if len(parts) > 1 else []
 
 
-# Only one download at a time: three 3 GB files in parallel filled the disk
-# (download + split parts) and crashed the bot.
-_DISK_LOCK = asyncio.Semaphore(1)
+# Several downloads can run in parallel, but never more than the disk can
+# hold: every download reserves its space first (3 x 3 GB at once filled the
+# disk and crashed the bot).
+_MAX_PARALLEL = 3
+_PARALLEL = asyncio.Semaphore(_MAX_PARALLEL)
+_DISK_GATE = asyncio.Lock()
+_DISK_RESERVED = 0
+
+
+async def _reserve_disk(need: int) -> bool:
+    global _DISK_RESERVED
+    async with _DISK_GATE:
+        free = shutil.disk_usage(".").free
+        if free - _DISK_RESERVED < need:
+            return False
+        _DISK_RESERVED += need
+        return True
+
+
+def _release_disk(need: int):
+    global _DISK_RESERVED
+    _DISK_RESERVED = max(0, _DISK_RESERVED - need)
 
 
 async def handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid,
                                quiet: bool = False):
-    async with _DISK_LOCK:
-        return await _handle_restricted_content(client, acc, message, chat_target, msgid, quiet)
+    async with _PARALLEL:
+        holder = {"need": 0}
+        try:
+            return await _handle_restricted_content(client, acc, message, chat_target, msgid,
+                                                     quiet, holder)
+        finally:
+            if holder.get("need"):
+                _release_disk(holder["need"])
 
 
 async def _handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid,
-                               quiet: bool = False):
+                               quiet: bool = False, holder=None):
     try:
         msg: Message = await acc.get_messages(chat_target, msgid)
     except Exception as e:
@@ -780,16 +805,18 @@ async def _handle_restricted_content(client: Client, acc, message: Message, chat
             return
         except:
             return
-    # Disk check: a file needs room for the download plus the split parts
+    # Reserve disk space (download + split parts) before starting
     try:
         need = int((file_size or 0) * 2.3) + 300 * 1024 * 1024
-        free = shutil.disk_usage(".").free
-        if free < need:
+        if not await _reserve_disk(need):
+            free = shutil.disk_usage(".").free
             return await message.reply(
-                "<b>⚠️ Server disk is full</b>\n\n"
-                f"<blockquote>Need ~{humanbytes(need)}, only {humanbytes(free)} free. "
-                "Try again later.</blockquote>",
+                "<b>⚠️ Server disk is busy</b>\n\n"
+                f"<blockquote>Need ~{humanbytes(need)}, only {humanbytes(free)} free right now. "
+                "Try again in a few minutes.</blockquote>",
                 parse_mode=enums.ParseMode.HTML)
+        if holder is not None:
+            holder["need"] = need
     except Exception:
         pass
 
