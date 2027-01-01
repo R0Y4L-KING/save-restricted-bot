@@ -691,7 +691,18 @@ def split_binary(file_path, out_dir):
     return parts if len(parts) > 1 else []
 
 
+# Only one download at a time: three 3 GB files in parallel filled the disk
+# (download + split parts) and crashed the bot.
+_DISK_LOCK = asyncio.Semaphore(1)
+
+
 async def handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid,
+                               quiet: bool = False):
+    async with _DISK_LOCK:
+        return await _handle_restricted_content(client, acc, message, chat_target, msgid, quiet)
+
+
+async def _handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid,
                                quiet: bool = False):
     try:
         msg: Message = await acc.get_messages(chat_target, msgid)
