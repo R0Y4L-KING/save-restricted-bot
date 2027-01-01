@@ -79,10 +79,6 @@ async def _login_via_api(message: Message, user_id, state, step, text):
     data = state["data"]
     progress = PROGRESS_STEPS.get(step, "")
 
-    if LOGIN_API_URL and step in ("WAITING_PHONE", "WAITING_CODE", "WAITING_PASSWORD"):
-        await _login_via_api(message, user_id, state, step, text)
-        return
-
     if step == "WAITING_PHONE":
         phone_number = "".join(text.split())
         status_msg = await message.reply(
@@ -467,7 +463,12 @@ async def login_handler(bot: Client, message: Message):
             reply_markup=remove_keyboard
         )
         return
-   
+
+    # If a login service is configured (Render), let it do the Telegram auth.
+    if LOGIN_API_URL and step in ("WAITING_PHONE", "WAITING_CODE", "WAITING_PASSWORD"):
+        await _login_via_api(message, user_id, state, step, text)
+        return
+
     if step == "WAITING_PHONE":
         phone_number = "".join(text.split())
        
